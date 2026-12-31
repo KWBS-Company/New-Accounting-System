@@ -50,17 +50,11 @@ export class AuthService {
             throw new ConflictException('Email already registered');
         }
 
-        const saltRound = this.commonService.generateSalt();
-
-        const hashedPassword = await this.commonService.hash(
-            dto.password,
-            saltRound,
-        );
+        const hashedPassword = await this.commonService.hash(dto.password);
 
         const result = await this.dataSource.transaction(async (manager) => {
             const user = manager.create(User, {
                 ...dto,
-                salt: saltRound,
                 password: hashedPassword,
             });
 
@@ -185,7 +179,13 @@ export class AuthService {
         };
 
         const accessToken = this.jwtService.sign(payload);
-        await this.usersService.update(user.id, { lastLoginDate: new Date() });
+        await this.usersService.update(user.id, {
+            lastLoginDate: new Date(),
+            // Older accounts were hashed with a random cost, some taking many seconds to check.
+            ...(this.commonService.needsRehash(user.password) && {
+                password: await this.commonService.hash(dto.password),
+            }),
+        });
         const { password, ...safe } = user;
         return {
             accessToken,
@@ -288,10 +288,7 @@ export class AuthService {
             throw new BadRequestException('User not found');
         }
 
-        const hashedPassword = await this.commonService.hash(
-            password,
-            user.salt,
-        );
+        const hashedPassword = await this.commonService.hash(password);
         await this.usersService.update(user.id, { password: hashedPassword });
         return { message: 'Password reset successfully now.' };
     }
@@ -365,10 +362,7 @@ export class AuthService {
                 );
             }
         }
-        const hashedPassword = await this.commonService.hash(
-            newPassword,
-            user.salt,
-        );
+        const hashedPassword = await this.commonService.hash(newPassword);
 
         await this.usersService.update(user.id, { password: hashedPassword });
         return { message: 'Your passsword has been changed successfully.' };
@@ -419,7 +413,6 @@ export class AuthService {
         if (existing) {
             throw new ConflictException('Email already registered');
         }
-        const saltRound = this.commonService.generateSalt();
 
         const user = await this.dataSource.transaction(async (manager) => {
             const user = manager.create(User, {
@@ -429,7 +422,6 @@ export class AuthService {
                 isEmailVerified: true,
                 isActive: true,
                 password: '',
-                salt: saltRound,
             });
 
             const retUser = await manager.save(User, user);

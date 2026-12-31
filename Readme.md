@@ -131,6 +131,8 @@ Voice chat (microphone conversation and "Listen" read-aloud) runs entirely insid
 |---|---|---|---|
 | `PIPER_VOICES` | ai-nodeapi | English only | JSON map of language code to a sherpa Piper voice folder, e.g. `{"en":"models/vits-piper-en_US-lessac-medium","ne":"models/vits-piper-ne_NP-google-medium"}` |
 | `WHISPER_DIR` / `WHISPER_NAME` | ai-nodeapi | `models/sherpa-onnx-whisper-base` / `base` | Whisper model folder and file prefix (`tiny`, `base`, `small`...) |
+| `WHISPER_LANGUAGE` | ai-nodeapi | `en` | Spoken language, e.g. `ne`. Set it to an empty string to auto-detect, which misfires on short or unclear speech |
+| `VAD_MODEL` | ai-nodeapi | `models/silero_vad.onnx` | Speech detector that keeps background noise out of the chat |
 
 Notes:
 - `sherpa-onnx-node` is pinned to `1.13.8`. Version 2.x removed the phonemizer that Piper voices need, so do not upgrade without re-testing TTS.

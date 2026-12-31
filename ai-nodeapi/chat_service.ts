@@ -216,7 +216,7 @@ class ChatService {
     // so the text chat path is not at risk.
     async *replyTokens(
         dto: ChatDto,
-        signal: { aborted: boolean },
+        signal: AbortSignal,
     ): AsyncGenerator<string> {
         const customerId = dto.userInfo.customerId ?? dto.userInfo.companyId;
         const agent = await getAgent(customerId);
@@ -230,7 +230,7 @@ class ChatService {
                     })),
                 ],
             },
-            { streamMode: "messages" },
+            { streamMode: "messages", signal },
         );
         for await (const chunk of stream) {
             if (signal.aborted) return;

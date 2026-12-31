@@ -38,3 +38,17 @@ export function cleanForSpeech(text: string): string {
 export function guessLanguage(text: string): string {
   return /[ऀ-ॿ]/.test(text) ? "ne" : "en";
 }
+
+/** Language to speak a reply in. Whisper often misdetects short inputs, so the reply's script wins. */
+export function speechLanguage(text: string, detected?: string): string {
+  const guess = guessLanguage(text);
+  if (!detected) return guess;
+  const devanagari = ["ne", "hi", "mr", "sa"].includes(detected);
+  return devanagari === (guess === "ne") ? detected : guess;
+}
+
+/** Whisper labels noise as "[Music]", "(wind blowing)", etc. Returns "" when nothing else was heard. */
+export function dropNonSpeech(text: string): string {
+  const speech = text.replace(/\[[^\]]*\]|\([^)]*\)/g, "");
+  return /[\p{L}\p{N}]/u.test(speech) ? text : "";
+}

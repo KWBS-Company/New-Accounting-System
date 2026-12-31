@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import sherpa from "sherpa-onnx-node";
+import { dropNonSpeech } from "./sentence_buffer.js";
 import { decodeAudio, encodeWav } from "./wav.js";
 
 // language code -> directory of a sherpa Piper voice (contains *.onnx, tokens.txt, espeak-ng-data)
@@ -12,6 +13,10 @@ const VOICES: Record<string, string> = JSON.parse(
 );
 const WHISPER_DIR = process.env.WHISPER_DIR ?? "models/sherpa-onnx-whisper-base";
 const WHISPER_NAME = process.env.WHISPER_NAME ?? "base";
+// Fixed language: with auto-detect ("") Whisper turns unclear audio into random languages.
+const WHISPER_LANGUAGE = process.env.WHISPER_LANGUAGE ?? "en";
+const VAD_MODEL = process.env.VAD_MODEL ?? "models/silero_vad.onnx";
+const VAD_WINDOW = 512; // samples at 16 kHz, required by Silero
 
 const abs = (p: string) => path.resolve(process.cwd(), p);
 
@@ -33,7 +38,7 @@ function getRecognizer() {
         whisper: {
           encoder: path.join(dir, `${WHISPER_NAME}-encoder.int8.onnx`),
           decoder: path.join(dir, `${WHISPER_NAME}-decoder.int8.onnx`),
-          language: "", // auto-detect
+          language: WHISPER_LANGUAGE,
           task: "transcribe",
           tailPaddings: -1,
         },
@@ -45,6 +50,44 @@ function getRecognizer() {
     });
   }
   return recognizer;
+}
+
+let vad: any;
+/** Whether the audio contains a human voice. Whisper invents text when it does not. */
+export function hasSpeech(samples: Float32Array, sampleRate: number): boolean {
+  if (vad === undefined) {
+    const model = abs(VAD_MODEL);
+    if (!fs.existsSync(model)) {
+      console.warn(`${model} is missing, so noise may be taken for speech. Run scripts/download-models.sh`);
+      vad = null;
+    } else {
+      vad = new sherpa.Vad(
+        {
+          sileroVad: { model, threshold: 0.5, minSpeechDuration: 0.1, minSilenceDuration: 0.3, windowSize: VAD_WINDOW },
+          sampleRate: 16000,
+          numThreads: 1,
+          provider: "cpu",
+          debug: 0,
+        },
+        60,
+      );
+    }
+  }
+  if (!vad) return true;
+  const audio =
+    sampleRate === 16000
+      ? samples
+      : Float32Array.from(
+          { length: Math.floor((samples.length * 16000) / sampleRate) },
+          (_, i) => samples[Math.floor((i * sampleRate) / 16000)],
+        );
+  vad.reset();
+  for (let i = 0; i + VAD_WINDOW <= audio.length; i += VAD_WINDOW) {
+    vad.acceptWaveform(audio.subarray(i, i + VAD_WINDOW));
+    if (!vad.isEmpty()) return true;
+  }
+  vad.flush();
+  return !vad.isEmpty();
 }
 
 const voices = new Map<string, any>();
@@ -83,11 +126,12 @@ export async function transcribe(
 ): Promise<{ text: string; language: string }> {
   const { samples, sampleRate } = decodeAudio(audio, mimeType);
   return serialize(async () => {
+    if (!hasSpeech(samples, sampleRate)) return { text: "", language: WHISPER_LANGUAGE || "en" };
     const rec = getRecognizer();
     const stream = rec.createStream();
     stream.acceptWaveform({ samples, sampleRate }); // resampled to 16 kHz internally
     const result = await rec.decodeAsync(stream);
-    return { text: String(result.text ?? "").trim(), language: String(result.lang || "en") };
+    return { text: dropNonSpeech(String(result.text ?? "").trim()), language: String(result.lang || WHISPER_LANGUAGE || "en") };
   });
 }
 

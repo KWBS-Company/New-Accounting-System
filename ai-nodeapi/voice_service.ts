@@ -3,7 +3,7 @@ import { plainToInstance } from "class-transformer";
 import { validate } from "class-validator";
 import { ChatDto, ChatRole } from "./chat.dto.js";
 import { chatService } from "./chat_service.js";
-import { SentenceBuffer, cleanForSpeech, guessLanguage } from "./sentence_buffer.js";
+import { SentenceBuffer, cleanForSpeech, guessLanguage, speechLanguage } from "./sentence_buffer.js";
 import { synthesize, transcribe } from "./speech_client.js";
 
 const LANGUAGE_NAMES: Record<string, string> = { en: "English", ne: "Nepali", hi: "Hindi" };
@@ -52,14 +52,15 @@ class VoiceService {
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.flushHeaders?.();
 
-    const signal = { aborted: false };
-    res.on("close", () => { signal.aborted = true; });
+    const controller = new AbortController();
+    const { signal } = controller;
+    res.on("close", () => controller.abort());
     const send = (obj: unknown) => { if (!res.writableEnded) res.write(JSON.stringify(obj) + "\n"); };
 
     const speakSentence = async (raw: string) => {
       const sentence = cleanForSpeech(raw);
       if (!sentence) return;
-      const lang = dto.targetLanguage ?? dto.language ?? guessLanguage(sentence);
+      const lang = dto.targetLanguage ?? speechLanguage(sentence, dto.language);
       try {
         const wav = await synthesize(sentence, lang);
         if (wav && !signal.aborted) send({ type: "audio", sentence, audio: wav.toString("base64") });
@@ -78,6 +79,7 @@ class VoiceService {
       if (rest) await speakSentence(rest);
       send({ type: "done" });
     } catch (err) {
+      if (signal.aborted) return; // the user interrupted; nobody is listening
       console.error(err);
       send({ type: "error", message: err instanceof Error ? err.message : "Unknown error" });
     }

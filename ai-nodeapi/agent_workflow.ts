@@ -12,6 +12,7 @@ import {
 import { ToolNode } from "@langchain/langgraph/prebuilt";
 import { HumanMessage } from "@langchain/core/messages";
 import { ragPipeline } from "./rag_pipeline.js";
+import { withContext } from "./prompt_context.js";
 
 // The subset of the compiled LangGraph agent used by the chat service. The
 // compiled `StateGraph` inherits `invoke`/`stream` from `Pregel`, but a generics
@@ -25,7 +26,7 @@ export interface CompiledAgent {
   invoke(input: AgentInput): Promise<{ messages: BaseMessage[] }>;
   stream(
     input: AgentInput,
-    options: { streamMode: "messages" },
+    options: { streamMode: "messages"; signal?: AbortSignal },
   ): Promise<AsyncIterable<[BaseMessage, Record<string, unknown>]>>;
 }
 
@@ -43,7 +44,7 @@ There are two special cases:
    their own profile/account information, answer using the provided user information.
 2. Questions that can be answered from the uploaded documents / knowledge base. When
    a section titled "Use the following accounting knowledge to help answer the
-   question" is provided below, treat it as authoritative retrieved context from the
+   question" is provided with the question, treat it as authoritative retrieved context from the
    user's own uploaded documents. If it contains the answer (for example the user's
    education, experience, or any detail from an uploaded file), answer directly and
    confidently from that context, even if the topic is not strictly about accounting.
@@ -138,20 +139,35 @@ async function buildAgent(customerId: string): Promise<CompiledAgent> {
   const rawTools = (await mcpClient.getTools()) as StructuredToolInterface[];
   const tools = withCustomerId(rawTools, customerId);
 
-  const llm = new ChatOllama({
-    model: DEFAULT_MODEL,
-    baseUrl: OLLAMA_BASE_URL,
-  });
-
   // Bind the tools to the LLM so it can emit tool calls.
-  const llmWithTools = llm.bindTools(tools);
+  const createLlm = (fetchFn?: typeof fetch) =>
+    new ChatOllama({
+      model: DEFAULT_MODEL,
+      baseUrl: OLLAMA_BASE_URL,
+      ...(fetchFn && { fetch: fetchFn }),
+    }).bindTools(tools);
+  const llmWithTools = createLlm();
+
+  // ChatOllama only notices an abort between tokens, and then aborts every request
+  // on its shared client. A cancellable run gets its own client whose HTTP request
+  // is tied to the signal, so Ollama stops at once even while still queued.
+  const cancellableLlm = (signal: AbortSignal) =>
+    createLlm((url, init) =>
+      fetch(url, {
+        ...init,
+        signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
+      }),
+    );
 
   // The tool-executing node.
   const toolNode = new ToolNode(tools);
 
   // The model-calling node: retrieves relevant accounting knowledge (RAG),
-  // prepends the system prompt (augmented with that context) and invokes the LLM.
-  const callModel = async (state: typeof MessagesAnnotation.State) => {
+  // adds it to that question, prepends the system prompt and invokes the LLM.
+  const callModel = async (
+    state: typeof MessagesAnnotation.State,
+    config?: { signal?: AbortSignal },
+  ) => {
     // Use the latest human message as the retrieval query.
     const lastHuman = [...state.messages]
       .reverse()
@@ -164,13 +180,10 @@ async function buildAgent(customerId: string): Promise<CompiledAgent> {
 
     const context = query ? await ragPipeline.getContext(query, 5) : "";
 
-    const systemPrompt = context
-      ? `${SYSTEM_PROMPT}\nUse the following accounting knowledge to help answer the question:\n${context}`
-      : SYSTEM_PROMPT;
-
-    const response = await llmWithTools.invoke([
-      new SystemMessage(systemPrompt),
-      ...state.messages,
+    const llm = config?.signal ? cancellableLlm(config.signal) : llmWithTools;
+    const response = await llm.invoke([
+      new SystemMessage(SYSTEM_PROMPT),
+      ...withContext(state.messages, context),
     ]);
     return { messages: [response] };
   };
