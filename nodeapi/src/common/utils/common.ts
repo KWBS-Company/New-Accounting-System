@@ -1,13 +1,16 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { createCipheriv, createDecipheriv, createHash } from 'crypto';
 import { ConfigService } from '@nestjs/config';
-import { compare, hash } from 'bcrypt';
+import { compare, getRounds, hash } from 'bcrypt';
 import { v4, validate, version } from 'uuid';
 // import { join } from 'path';
 // import { readFile } from 'fs/promises';
 // import { compile } from 'handlebars';
 // import * as Handlebars from 'handlebars';
 // import { launch } from 'puppeteer';
+
+// bcrypt cost: each +1 doubles the time per login (12 is roughly 0.3 s)
+const PASSWORD_HASH_ROUNDS = 12;
 
 @Injectable()
 export class CommonService {
@@ -60,9 +63,13 @@ export class CommonService {
         return await compare(data, hashedData);
     }
 
-    async hash(data: string, saltRound: number): Promise<string> {
-        const hashedData = await hash(data, saltRound);
-        return hashedData;
+    async hash(data: string): Promise<string> {
+        return await hash(data, PASSWORD_HASH_ROUNDS);
+    }
+
+    /** True for passwords hashed with a different cost than the current one. */
+    needsRehash(hashedData: string): boolean {
+        return getRounds(hashedData) !== PASSWORD_HASH_ROUNDS;
     }
 
     genUUID() {
@@ -166,10 +173,6 @@ export class CommonService {
         startDate.setDate(startDate.getDate() + 1);
 
         return startDate;
-    }
-
-    generateSalt() {
-        return Math.floor(Math.random() * 20) + 1;
     }
 
     isWithinFiscalYear(

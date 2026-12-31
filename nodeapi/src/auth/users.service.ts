@@ -245,10 +245,7 @@ export class UserService {
             throw new BadRequestException('User not found');
         }
 
-        const hashedPassword = await this.commonService.hash(
-            password,
-            user.salt,
-        );
+        const hashedPassword = await this.commonService.hash(password);
         await this.update(user.id, {
             password: hashedPassword,
             firstName,
