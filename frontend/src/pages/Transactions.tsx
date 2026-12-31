@@ -36,6 +36,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Card } from '@/components/ui/card'
 import { NepaliDatePicker } from '@/components/common/NepaliDatePicker'
+import { todayIso } from '@/lib/nepali-date'
 import NewAccountInline from '@/components/common/NewAccountInline'
 import {
   Table,
@@ -119,7 +120,7 @@ export default function Transactions() {
     reference: '',
     amount: '',
     transactionTypeId: '',
-    transactionDate: new Date().toISOString().slice(0, 10),
+    transactionDate: todayIso(),
   })
   const [lines, setLines] = useState<LineForm[]>([])
   const [saving, setSaving] = useState(false)
@@ -302,7 +303,7 @@ export default function Transactions() {
       reference: '',
       amount: '',
       transactionTypeId: '',
-      transactionDate: new Date().toISOString().slice(0, 10),
+      transactionDate: todayIso(),
     })
     setLines([])
     setPreviewError(null)

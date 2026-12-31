@@ -14,6 +14,7 @@ import {
   clampBsYear,
   isoDate,
   parseIsoDate,
+  todayIso,
   type BSDate,
 } from '@/lib/nepali-date'
 import { cn } from '@/lib/utils'
@@ -67,7 +68,7 @@ export function NepaliDatePicker({
 
   // The "viewed" BS month — what's shown in the grid. Defaults to selected
   // date's BS month, or current date's BS month if nothing selected.
-  const todayBs = useMemo(() => adToBs(new Date()), [])
+  const todayBs = useMemo(() => adToBs(parseIsoDate(todayIso())!), [])
   const [viewYear, setViewYear] = useState(bs?.year ?? todayBs.year)
   const [viewMonth, setViewMonth] = useState(bs?.month ?? todayBs.month)
 
@@ -131,8 +132,7 @@ export function NepaliDatePicker({
   }
 
   const goToday = () => {
-    const today = new Date()
-    onChange(isoDate(new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()))))
+    onChange(todayIso())
     setOpen(false)
   }
 
