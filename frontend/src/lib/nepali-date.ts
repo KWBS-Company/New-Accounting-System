@@ -3,10 +3,8 @@
  *
  * The Nepali year is non-uniform — each month can have 29-32 days, with the
  * mapping changing year-on-year. We ship a lookup table covering BS years
- * 2070..2100 (≈ AD 2013..2043), which is more than enough for any working
+ * 2070..2099 (≈ AD 2013..2043), which is more than enough for any working
  * fiscal year today (AD 2026).
- *
- * Reference for the table: published Nepali calendars / npm `nepali-date`.
  *
  * The conversion strategy:
  *   1. We keep the AD reference for BS year 2070-01-01 (= 2013-04-14).
@@ -19,41 +17,41 @@
  * since the calendar UI shows both BS and AD numerically.
  */
 
-// BS month lengths per year, 12 months each. Source: Nepali calendar tables.
-// Index 0 = Baishakh, …, 11 = Chaitra.
-// Years 2070..2100 inclusive (31 years).
+// BS month lengths per year. Index 0 = Baishakh, …, 11 = Chaitra.
+// Do not edit by hand: one wrong length shifts every later date. Checked against the
+// npm packages nepali-datetime, nepali-date-converter and @remotemerge/nepali-date-converter.
+// Years after 2083 are projections; confirm them once the official calendar is published.
 const BS_MONTH_DAYS: Record<number, number[]> = {
-  2070: [31, 31, 32, 32, 31, 31, 30, 30, 29, 30, 30, 30],
-  2071: [31, 31, 32, 31, 31, 31, 30, 29, 30, 30, 30, 30],
-  2072: [31, 32, 31, 32, 31, 30, 30, 30, 29, 30, 30, 30],
-  2073: [31, 31, 32, 32, 31, 30, 30, 30, 29, 30, 30, 30],
-  2074: [31, 31, 32, 32, 31, 30, 30, 30, 29, 30, 30, 30],
-  2075: [31, 32, 31, 32, 31, 31, 30, 29, 30, 29, 30, 30],
-  2076: [31, 31, 32, 32, 31, 30, 30, 30, 29, 30, 30, 30],
-  2077: [31, 31, 32, 31, 31, 31, 30, 30, 29, 30, 30, 30],
-  2078: [31, 32, 31, 32, 31, 30, 30, 30, 29, 30, 30, 30],
-  2079: [31, 31, 32, 32, 31, 30, 30, 30, 29, 30, 30, 30],
+  2070: [31, 31, 31, 32, 31, 31, 29, 30, 30, 29, 30, 30],
+  2071: [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30],
+  2072: [31, 32, 31, 32, 31, 30, 30, 29, 30, 29, 30, 30],
+  2073: [31, 32, 31, 32, 31, 30, 30, 30, 29, 29, 30, 31],
+  2074: [31, 31, 31, 32, 31, 31, 30, 29, 30, 29, 30, 30],
+  2075: [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30],
+  2076: [31, 32, 31, 32, 31, 30, 30, 30, 29, 29, 30, 30],
+  2077: [31, 32, 31, 32, 31, 30, 30, 30, 29, 30, 29, 31],
+  2078: [31, 31, 31, 32, 31, 31, 30, 29, 30, 29, 30, 30],
+  2079: [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30],
   2080: [31, 32, 31, 32, 31, 30, 30, 30, 29, 29, 30, 30],
-  2081: [31, 31, 32, 32, 31, 30, 30, 30, 29, 30, 30, 30],
-  2082: [31, 31, 32, 32, 31, 30, 30, 30, 29, 30, 30, 30],
-  2083: [31, 32, 31, 32, 31, 30, 30, 30, 29, 30, 30, 30],
-  2084: [31, 31, 32, 31, 31, 30, 30, 30, 29, 30, 30, 30],
-  2085: [31, 32, 31, 32, 30, 31, 30, 30, 29, 30, 30, 30],
-  2086: [31, 31, 32, 31, 31, 31, 30, 30, 29, 30, 30, 30],
-  2087: [31, 31, 32, 32, 31, 30, 30, 30, 29, 30, 30, 30],
-  2088: [30, 31, 32, 32, 30, 31, 30, 30, 29, 30, 30, 30],
-  2089: [30, 31, 32, 32, 31, 30, 30, 30, 29, 30, 30, 30],
-  2090: [30, 31, 32, 32, 31, 30, 30, 30, 29, 30, 30, 30],
-  2091: [31, 31, 32, 32, 31, 30, 30, 30, 29, 30, 30, 30],
-  2092: [30, 31, 32, 32, 31, 30, 30, 30, 29, 30, 30, 30],
-  2093: [30, 31, 32, 31, 31, 31, 30, 30, 29, 30, 30, 30],
-  2094: [31, 31, 32, 32, 31, 30, 30, 30, 29, 30, 30, 30],
-  2095: [31, 31, 32, 31, 31, 31, 30, 30, 29, 30, 30, 30],
-  2096: [30, 31, 32, 32, 31, 30, 30, 29, 30, 29, 30, 30],
-  2097: [31, 32, 31, 32, 31, 30, 30, 30, 29, 30, 30, 30],
-  2098: [31, 31, 32, 32, 31, 30, 30, 29, 30, 29, 30, 30],
-  2099: [31, 31, 32, 31, 31, 31, 30, 30, 29, 30, 30, 30],
-  2100: [31, 32, 31, 32, 30, 31, 30, 30, 29, 30, 30, 30],
+  2081: [31, 32, 31, 32, 31, 30, 30, 30, 29, 30, 29, 31],
+  2082: [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30],
+  2083: [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30],
+  2084: [31, 32, 31, 32, 31, 30, 30, 30, 29, 29, 30, 31],
+  2085: [30, 32, 31, 32, 31, 30, 30, 30, 29, 30, 29, 31],
+  2086: [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30],
+  2087: [31, 31, 32, 32, 31, 30, 30, 29, 30, 29, 30, 30],
+  2088: [31, 32, 31, 32, 31, 30, 30, 30, 29, 29, 30, 31],
+  2089: [30, 32, 31, 32, 31, 30, 30, 30, 29, 30, 29, 31],
+  2090: [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30],
+  2091: [31, 31, 32, 32, 31, 30, 30, 29, 30, 29, 30, 30],
+  2092: [31, 32, 31, 32, 31, 30, 30, 30, 29, 29, 30, 31],
+  2093: [31, 31, 31, 32, 31, 31, 29, 30, 30, 29, 29, 31],
+  2094: [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30],
+  2095: [31, 31, 32, 32, 31, 30, 30, 29, 30, 29, 30, 30],
+  2096: [31, 32, 31, 32, 31, 30, 30, 30, 29, 29, 30, 31],
+  2097: [31, 31, 31, 32, 31, 31, 29, 30, 30, 29, 30, 30],
+  2098: [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30],
+  2099: [31, 31, 32, 32, 31, 30, 30, 29, 30, 29, 30, 30],
 }
 
 export const BS_MONTH_NAMES_EN = [
@@ -76,7 +74,7 @@ const REFERENCE_AD = new Date(Date.UTC(2013, 3, 14)) // 2013-04-14
 const REFERENCE_BS = { year: 2070, month: 1, day: 1 }
 
 export const BS_MIN_YEAR = 2070
-export const BS_MAX_YEAR = 2100
+export const BS_MAX_YEAR = 2099
 
 export type BSDate = { year: number; month: number; day: number }
 
@@ -86,12 +84,10 @@ function daysInBsMonth(year: number, monthOneBased: number): number {
   return row[monthOneBased - 1] ?? 30
 }
 
-/** AD date (UTC midnight) → BS date. */
+/** AD date (UTC midnight, as from `parseIsoDate`) → BS date. */
 export function adToBs(date: Date): BSDate {
-  // Work in UTC midnight so DST/timezone doesn't drift us.
-  const utc = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()))
-  const diffMs = utc.getTime() - REFERENCE_AD.getTime()
-  let dayCount = Math.round(diffMs / 86_400_000)
+  const diffMs = date.getTime() - REFERENCE_AD.getTime()
+  let dayCount = Math.floor(diffMs / 86_400_000)
 
   let { year, month, day } = REFERENCE_BS
   if (dayCount >= 0) {
@@ -200,6 +196,11 @@ export function isoDate(date: Date): string {
   const m = (date.getUTCMonth() + 1).toString().padStart(2, '0')
   const d = date.getUTCDate().toString().padStart(2, '0')
   return `${y}-${m}-${d}`
+}
+
+/** Today in the user's own timezone, as YYYY-MM-DD (`toISOString` would give the UTC day). */
+export function todayIso(now = new Date()): string {
+  return isoDate(new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())))
 }
 
 /** First weekday (0=Sun .. 6=Sat) for the 1st of a BS month. */
