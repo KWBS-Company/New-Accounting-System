@@ -3,6 +3,7 @@ import {
     Controller,
     Delete,
     Get,
+    HttpCode,
     HttpException,
     HttpStatus,
     Param,
@@ -87,17 +88,31 @@ export class ChatController {
 
     @ApiBearerAuth('accessToken')
     @Post('voice/speak')
-    async speak(@Body() body: { text: string; language?: string }, @Res() res: Response) {
+    @HttpCode(HttpStatus.OK) // the web client only accepts 200 or 204
+    async speak(
+        @Body() body: { text: string; language?: string },
+        @Res() res: Response,
+    ): Promise<void> {
+        // Never return `res`: the global serializer would walk the live response
+        // and crash the process.
         if (!body?.text?.trim()) {
-            return res.status(HttpStatus.BAD_REQUEST).json({ message: 'text is required' });
+            res.status(HttpStatus.BAD_REQUEST).json({
+                message: 'text is required',
+            });
+            return;
         }
         try {
             const wav = await this.voiceService.speak(body.text, body.language);
-            if (!wav) return res.status(HttpStatus.NO_CONTENT).end();
+            if (!wav) {
+                res.status(HttpStatus.NO_CONTENT).end();
+                return;
+            }
             res.setHeader('Content-Type', 'audio/wav');
-            return res.send(wav);
+            res.send(wav);
         } catch {
-            return res.status(HttpStatus.BAD_GATEWAY).json({ message: 'Voice service unavailable' });
+            res.status(HttpStatus.BAD_GATEWAY).json({
+                message: 'Voice service unavailable',
+            });
         }
     }
 

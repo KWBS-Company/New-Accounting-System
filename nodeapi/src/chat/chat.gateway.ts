@@ -69,20 +69,21 @@ export class ChatVoiceGateway implements OnGatewayConnection, OnGatewayDisconnec
     async onAudio(@ConnectedSocket() client: Socket, @MessageBody() msg: VoiceAudioMsg) {
         const user = client.data.user as User | undefined;
         if (!user) return;
-        this.cancel(client); // a new utterance supersedes the running turn
         const controller = new AbortController();
-        this.inflight.set(client.id, controller);
 
         try {
             const ext = msg.mimeType?.includes('pcm') ? 'pcm' : 'wav';
             const { text, language } = await this.voice.transcribe(
                 Buffer.from(msg.audio), `utterance.${ext}`, msg.mimeType || 'audio/wav',
             );
-            if (controller.signal.aborted) return;
+            if (!client.connected) return;
             if (!text.trim()) {
-                client.emit('voice:error', { message: "I didn't catch that." });
+                // Just noise: any reply already running carries on.
+                client.emit('voice:ignored');
                 return;
             }
+            this.cancel(client); // real speech supersedes the running turn
+            this.inflight.set(client.id, controller);
             client.emit('voice:transcript', { text, language });
 
             let meta: { chatId: string; chatTitle: string } | undefined;

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { io, type Socket } from 'socket.io-client'
 import { TOKEN_KEY } from '@/api/client'
+import { UtteranceDetector } from '@/lib/utteranceDetector'
 
 export type VoiceState = 'off' | 'listening' | 'thinking' | 'speaking'
 
@@ -12,25 +13,17 @@ type Handlers = {
   onError: (message: string) => void
 }
 
-const START_RMS = 0.04 // loudness that counts as speech
-const BARGE_IN_RMS = 0.09 // higher bar while the assistant is speaking (avoids echo triggering)
-const SILENCE_MS = 900 // quiet this long = end of utterance
-const MIN_UTTERANCE_MS = 400
+const ECHO_TAIL_MS = 600 // room echo can linger this long after playback stops
 
 const PCM_MIME = 'audio/x-pcm-f32;rate=16000'
 
-/** Decodes a recorded blob (webm/ogg/mp4) and resamples it to 16 kHz mono float32 PCM. */
-async function toPcm16k(blob: Blob): Promise<ArrayBuffer> {
-  const ctx = new AudioContext()
-  let decoded: AudioBuffer
-  try {
-    decoded = await ctx.decodeAudioData(await blob.arrayBuffer())
-  } finally {
-    void ctx.close()
-  }
-  const offline = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * 16000)), 16000)
+/** Resamples captured microphone audio to 16 kHz mono float32 PCM. */
+async function toPcm16k(samples: Float32Array, sampleRate: number): Promise<ArrayBuffer> {
+  const offline = new OfflineAudioContext(1, Math.max(1, Math.ceil((samples.length / sampleRate) * 16000)), 16000)
+  const buffer = offline.createBuffer(1, samples.length, sampleRate)
+  buffer.getChannelData(0).set(samples)
   const src = offline.createBufferSource()
-  src.buffer = decoded
+  src.buffer = buffer
   src.connect(offline.destination)
   src.start()
   const rendered = await offline.startRendering()
@@ -57,11 +50,12 @@ export function useVoiceChat(getContext: () => Context, handlers: Handlers) {
   const socketRef = useRef<Socket | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
-  const timerRef = useRef<number | null>(null)
-  const recorderRef = useRef<MediaRecorder | null>(null)
-  const chunksRef = useRef<Blob[]>([])
+  const detectorRef = useRef<UtteranceDetector | null>(null)
   const playQueue = useRef<string[]>([])
   const playerRef = useRef<HTMLAudioElement | null>(null)
+  const lastPlayedAt = useRef(0)
+  const heldRef = useRef(false) // playback paused until we know whether a sound was speech
+  const turnActiveRef = useRef(false) // the server is still working on a reply
 
   const set = (s: VoiceState) => {
     stateRef.current = s
@@ -76,10 +70,10 @@ export function useVoiceChat(getContext: () => Context, handlers: Handlers) {
   }, [])
 
   const playNext = useCallback(() => {
-    if (playerRef.current) return
+    if (playerRef.current || heldRef.current) return
     const url = playQueue.current.shift()
     if (!url) {
-      if (stateRef.current === 'speaking') set('listening')
+      if (stateRef.current === 'speaking') set(turnActiveRef.current ? 'thinking' : 'listening')
       return
     }
     const audio = new Audio(url)
@@ -88,21 +82,31 @@ export function useVoiceChat(getContext: () => Context, handlers: Handlers) {
     const finish = () => {
       URL.revokeObjectURL(url)
       playerRef.current = null
+      lastPlayedAt.current = Date.now()
       playNext()
     }
     audio.onended = finish
     audio.onerror = finish
-    void audio.play().catch(finish)
+    // AbortError only means we paused it before it started.
+    void audio.play().catch((e: DOMException) => e.name !== 'AbortError' && finish())
   }, [])
 
-  const stop = useCallback(() => {
-    if (timerRef.current) window.clearInterval(timerRef.current)
-    timerRef.current = null
-    if (recorderRef.current?.state === 'recording') {
-      recorderRef.current.onstop = null
-      recorderRef.current.stop()
+  /** The last sound was not speech: carry on with whatever was happening before it. */
+  const resume = useCallback(() => {
+    if (detectorRef.current?.active) return // another sound is being recorded; decide after that
+    heldRef.current = false
+    if (playerRef.current) {
+      void playerRef.current.play().catch(() => undefined)
+      set('speaking')
+    } else if (playQueue.current.length > 0) {
+      playNext()
+    } else {
+      set(turnActiveRef.current ? 'thinking' : 'listening')
     }
-    recorderRef.current = null
+  }, [playNext])
+
+  const stop = useCallback(() => {
+    detectorRef.current = null
     streamRef.current?.getTracks().forEach((t) => t.stop())
     streamRef.current = null
     void audioCtxRef.current?.close()
@@ -111,6 +115,8 @@ export function useVoiceChat(getContext: () => Context, handlers: Handlers) {
     socketRef.current?.disconnect()
     socketRef.current = null
     stopPlayback()
+    heldRef.current = false
+    turnActiveRef.current = false
     set('off')
   }, [stopPlayback])
 
@@ -132,9 +138,13 @@ export function useVoiceChat(getContext: () => Context, handlers: Handlers) {
     })
     socketRef.current = socket
     socket.on('voice:transcript', (m: { text: string; language: string }) => {
-      set('thinking')
+      stopPlayback() // real speech: drop what is left of the previous reply
+      heldRef.current = detectorRef.current?.active ?? false
+      turnActiveRef.current = true
+      if (!heldRef.current) set('thinking')
       handlersRef.current.onTranscript(m.text, m.language)
     })
+    socket.on('voice:ignored', resume)
     socket.on('voice:token', (m: { text: string }) => handlersRef.current.onToken(m.text))
     socket.on('voice:audio', (m: { audio: ArrayBuffer }) => {
       playQueue.current.push(URL.createObjectURL(new Blob([m.audio], { type: 'audio/wav' })))
@@ -142,81 +152,71 @@ export function useVoiceChat(getContext: () => Context, handlers: Handlers) {
     })
     socket.on('voice:done', (m: { chatId: string; chatTitle: string }) => {
       handlersRef.current.onDone(m.chatId, m.chatTitle)
-      if (stateRef.current === 'thinking') set('listening')
+      turnActiveRef.current = false
+      if (stateRef.current === 'thinking' && !heldRef.current) set('listening')
     })
     socket.on('voice:error', (m: { message: string }) => {
       handlersRef.current.onError(m.message)
-      if (stateRef.current === 'thinking') set('listening')
+      turnActiveRef.current = false
+      resume()
     })
     socket.on('disconnect', (reason) => {
       if (reason === 'io server disconnect') {
         handlersRef.current.onError('Voice connection was rejected. Please sign in again.')
         stop()
+        return
       }
+      if (stateRef.current === 'off') return
+      turnActiveRef.current = false
+      resume()
     })
 
-    // Voice-activity detection: one MediaRecorder per utterance.
+    // Capture continuously so the detector can include audio from just before speech was noticed.
     const ctx = new AudioContext()
     audioCtxRef.current = ctx
-    const analyser = ctx.createAnalyser()
-    analyser.fftSize = 1024
-    ctx.createMediaStreamSource(stream).connect(analyser)
-    const samples = new Uint8Array(analyser.fftSize)
+    try {
+      await ctx.audioWorklet.addModule(`${import.meta.env.BASE_URL}pcm-worklet.js`)
+    } catch {
+      if (audioCtxRef.current !== ctx) return // stopped while loading
+      handlersRef.current.onError('Could not start the microphone.')
+      stop()
+      return
+    }
+    if (audioCtxRef.current !== ctx) return
+    const detector = new UtteranceDetector(ctx.sampleRate)
+    detectorRef.current = detector
 
-    let startedAt = 0
-    let lastVoiceAt = 0
-
-    const beginUtterance = () => {
-      chunksRef.current = []
-      const rec = new MediaRecorder(stream)
-      recorderRef.current = rec
-      rec.ondataavailable = (e) => e.data.size > 0 && chunksRef.current.push(e.data)
-      rec.onstop = async () => {
-        const duration = Date.now() - startedAt
-        const blob = new Blob(chunksRef.current, { type: rec.mimeType })
-        recorderRef.current = null
-        if (duration < MIN_UTTERANCE_MS || !socketRef.current) return
-        set('thinking')
-        try {
-          const audio = await toPcm16k(blob)
-          socketRef.current?.emit('voice:audio', {
-            audio,
-            mimeType: PCM_MIME,
-            ...contextRef.current(),
-          })
-        } catch {
-          handlersRef.current.onError('Could not process the recording.')
-          set('listening')
-        }
+    const sendUtterance = async (samples: Float32Array) => {
+      set('thinking')
+      try {
+        const audio = await toPcm16k(samples, ctx.sampleRate)
+        socketRef.current?.emit('voice:audio', { audio, mimeType: PCM_MIME, ...contextRef.current() })
+      } catch {
+        handlersRef.current.onError('Could not process the recording.')
+        resume()
       }
-      startedAt = Date.now()
-      rec.start()
     }
 
-    timerRef.current = window.setInterval(() => {
-      analyser.getByteTimeDomainData(samples)
-      let sum = 0
-      for (const v of samples) sum += ((v - 128) / 128) ** 2
-      const rms = Math.sqrt(sum / samples.length)
-      const now = Date.now()
-      const threshold = stateRef.current === 'speaking' ? BARGE_IN_RMS : START_RMS
-
-      if (rms > threshold) {
-        lastVoiceAt = now
-        if (!recorderRef.current) {
-          if (stateRef.current === 'speaking' || stateRef.current === 'thinking') {
-            socketRef.current?.emit('voice:cancel') // barge-in: interrupt the assistant
-            stopPlayback()
-          }
-          beginUtterance()
-        }
-      } else if (recorderRef.current && now - lastVoiceAt > SILENCE_MS) {
-        recorderRef.current.stop()
+    const capture = new AudioWorkletNode(ctx, 'pcm-capture')
+    capture.port.onmessage = (e: MessageEvent<Float32Array>) => {
+      if (detectorRef.current !== detector) return
+      const assistantAudible =
+        playerRef.current !== null || Date.now() - lastPlayedAt.current < ECHO_TAIL_MS
+      const event = detector.push(e.data, assistantAudible)
+      if (event?.type === 'start') {
+        // Only pause: the server decides whether this was speech or just noise.
+        heldRef.current = true
+        playerRef.current?.pause()
+        set('listening')
+      } else if (event?.type === 'end') {
+        void sendUtterance(event.audio)
       }
-    }, 50)
+    }
+    ctx.createMediaStreamSource(stream).connect(capture)
+    capture.connect(ctx.destination) // outputs silence; keeps the node running
 
     set('listening')
-  }, [playNext, stop, stopPlayback])
+  }, [playNext, resume, stop, stopPlayback])
 
   useEffect(() => stop, [stop])
 
